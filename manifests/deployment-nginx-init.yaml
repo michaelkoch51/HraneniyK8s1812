@@ -1,0 +1,32 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nginx-wait-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: nginx-wait-service
+  template:
+    metadata:
+      labels:
+        app: nginx-wait-service
+    spec:
+      initContainers:
+        - name: wait-for-service
+          image: docker.io/library/busybox:1.28
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -c
+            - |
+              until nslookup nginx-svc; do
+                echo "waiting for nginx-svc...";
+                sleep 2;
+              done
+      containers:
+        - name: nginx
+          image: nginx:1.25
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 80

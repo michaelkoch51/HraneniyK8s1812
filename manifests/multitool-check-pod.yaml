@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: multitool-check
+spec:
+  containers:
+    - name: multitool
+      image: wbitt/network-multitool:1.0
+      imagePullPolicy: IfNotPresent
+      command: ["sleep", "3600"]
