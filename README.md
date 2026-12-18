@@ -73,6 +73,7 @@ Fri Dec 18 07:05:51 UTC 2026
 Fri Dec 18 07:05:56 UTC 2026
 ...
 ```
+![](https://github.com/user-attachments/assets/d2861d0f-e99a-44de-951f-9cc28d38ae76)
 
 Даты обновляются каждые 5 секунд — обмен данными работает.
 
@@ -210,6 +211,14 @@ docker exec -it homework-control-plane ls -la /tmp/k8s-data/
 
 PV типа `hostPath` — это просто ссылка на директорию на ноде (`/tmp/k8s-data`). Kubernetes **не управляет** содержимым `hostPath`: при удалении PV он не удаляет файлы в этой директории. Данные остаются на диске ноды. Это особенность `hostPath` — в отличие, например, от облачных дисков, которые могут удаляться вместе с PV.
 
+![](https://github.com/user-attachments/assets/1b2da94d-7005-4536-aa09-651949a4a8b4)
+![](https://github.com/user-attachments/assets/bc6d7d00-695b-48f3-867d-f2973dcbe634)
+![](https://github.com/user-attachments/assets/cd007559-8717-49b7-b06f-20f493427ba6)
+![](https://github.com/user-attachments/assets/a76c3ced-c9d6-4644-be69-7b578e9c56a1)
+![](https://github.com/user-attachments/assets/3cc7ecef-7736-4365-b627-b09287c22977)
+![](https://github.com/user-attachments/assets/38f7236a-4e72-4b4d-afa9-6e95f2d032f3)
+![](https://github.com/user-attachments/assets/2c5af06b-ab34-4cc2-afb5-9996e7760e83)
+
 ---
 
 ## Задание 3. StorageClass
@@ -277,5 +286,7 @@ docker exec -it homework-control-plane cat /tmp/k8s-data-sc/message.txt
 kubectl get pv,pvc,sc
 kubectl get pods
 ```
+![](https://github.com/user-attachments/assets/398dfcaf-a807-4753-ac7e-995359c12be4)
+![](https://github.com/user-attachments/assets/01102850-2997-4be1-826a-96e05198014e)
 
 Все три задания выполнены: emptyDir для обмена между контейнерами, PV/PVC с hostPath и пояснениями про Retain/Released, StorageClass + PVC.
