@@ -1,0 +1,1 @@
+# setevoevzaimodeystvieKubernetes1812
