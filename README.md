@@ -1,0 +1,1 @@
+# HraneniyK8s1812
