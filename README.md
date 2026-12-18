@@ -1,11 +1,10 @@
-# Домашнее задание: Сетевое взаимодействие в Kubernetes
+# Домашнее задание: Хранение в K8s
 
 ## Окружение
 
 - **Kubernetes**: Kind v0.33.0, кластер `homework` (Kubernetes v1.37.0)
 - **kubectl**: v1.37.4
 - **Docker**: 29.4.0 (Docker Desktop 4.62.0)
-- **Ingress-контроллер**: ingress-nginx (установлен манифестом `deploy.yaml` для Kind)
 - **ОС**: macOS (Apple Silicon, arm64)
 
 ## Структура репозитория
@@ -14,226 +13,269 @@
 .
 ├── README.md
 ├── README-old.md
+├── README-old-2.md
 └── manifests/
-    ├── deployment-multi-container.yaml
-    ├── service-clusterip.yaml
-    ├── service-nodeport.yaml
-    ├── deployment-frontend.yaml
-    ├── deployment-backend.yaml
-    ├── service-frontend.yaml
-    ├── service-backend.yaml
-    └── ingress.yaml
+    ├── containers-data-exchange.yaml
+    ├── pv-pvc.yaml
+    └── sc.yaml
 ```
 
 ---
 
-## Задание 1. Настройка Service (ClusterIP и NodePort)
+## Задание 1. Volume: обмен данными между контейнерами в поде
 
-### Манифесты
+### Манифест
 
-- [Deployment multi-container](manifests/deployment-multi-container.yaml)
-- [Service ClusterIP](manifests/service-clusterip.yaml)
-- [Service NodePort](manifests/service-nodeport.yaml)
+- [Deployment containers-data-exchange](manifests/containers-data-exchange.yaml)
 
-### Deployment
+### Описание
 
-Deployment `multi-container-app` с **3 репликами**, в каждом Pod'е два контейнера:
-- `nginx` (порт 80)
-- `multitool` (порт 8080, через `HTTP_PORT=8080` — иначе конфликт порта 80 с nginx)
+Deployment `data-exchange` с одним Pod'ем из двух контейнеров:
+- `busybox` — пишет текущую дату в `/data/message.txt` каждые 5 секунд (через `>>`, чтобы файл рос)
+- `multitool` — читает файл через `tail -f /data/message.txt`
 
-```bash
-kubectl apply -f manifests/deployment-multi-container.yaml
-kubectl get pods -l app=multi-container-app
-```
+Контейнеры обмениваются данными через **emptyDir** — эфемерное хранилище, которое живёт, пока жив Pod.
 
-```
-NAME                                   READY   STATUS    RESTARTS   AGE
-multi-container-app-59576bd598-lp9g6   2/2     Running   0          21s
-multi-container-app-59576bd598-sqzgb   2/2     Running   0          21s
-multi-container-app-59576bd598-zh7bt   2/2     Running   0          21s
-```
-
-### Service ClusterIP
-
-`multi-container-svc` — ClusterIP, публикует:
-- порт **9001** → nginx (targetPort 80)
-- порт **9002** → multitool (targetPort 8080)
+### Применение и проверка
 
 ```bash
-kubectl apply -f manifests/service-clusterip.yaml
-kubectl get svc multi-container-svc
+kubectl apply -f manifests/containers-data-exchange.yaml
+kubectl get pods -l app=data-exchange
 ```
 
 ```
-NAME                  TYPE        CLUSTER-IP     EXTERNAL-IP   PORT(S)             AGE
-multi-container-svc   ClusterIP   10.96.55.198   <none>        9001/TCP,9002/TCP   21s
+NAME                             READY   STATUS    RESTARTS   AGE
+data-exchange-7856d7c7b4-d8hpg   2/2     Running   0          51s
 ```
 
-### Проверка ClusterIP изнутри кластера
-
-Запускаем тестовый под и делаем curl к сервису:
+**Описание пода:**
 
 ```bash
-kubectl run test-pod --image=wbitt/network-multitool:1.0 --image-pull-policy=IfNotPresent --rm -it --restart=Never -- sh
+kubectl describe pod -l app=data-exchange
 ```
 
-Внутри пода:
+В выводе видно:
+- Containers: `busybox` и `multitool`, оба `Running`
+- Mounts: у обоих `/data` из `shared-data`
+- Volumes: `shared-data` типа `EmptyDir`
 
-```sh
-curl -s http://multi-container-svc:9001 | head -5
-curl -s http://multi-container-svc:9002 | head -5
-```
-
-**Ответ от nginx (порт 9001):**
-
-```
-<!DOCTYPE html>
-<html>
-<head>
-<title>Welcome to nginx!</title>
-<style>
-```
-
-**Ответ от multitool (порт 9002):**
-
-```
-WBITT Network MultiTool (with NGINX) - multi-container-app-59576bd598-sqzgb - 10.244.0.9 - HTTP: 8080 , HTTPS: 443 . (Formerly praqma/network-multitool)
-```
-
-### Service NodePort
-
-`nginx-nodeport` — NodePort для доступа к nginx снаружи на порту **30080**:
+**Чтение файла из multitool:**
 
 ```bash
-kubectl apply -f manifests/service-nodeport.yaml
-kubectl get svc nginx-nodeport
+kubectl logs -l app=data-exchange -c multitool
 ```
 
 ```
-NAME             TYPE       CLUSTER-IP      EXTERNAL-IP   PORT(S)        AGE
-nginx-nodeport   NodePort   10.96.224.127   <none>        80:30080/TCP   21s
+Fri Dec 18 07:05:36 UTC 2026
+Fri Dec 18 07:05:41 UTC 2026
+Fri Dec 18 07:05:46 UTC 2026
+Fri Dec 18 07:05:51 UTC 2026
+Fri Dec 18 07:05:56 UTC 2026
+...
 ```
 
-### Проверка NodePort
-
-В Kind NodePort доступен изнутри ноды-контейнера:
-
-```bash
-docker exec -it homework-control-plane curl -s http://localhost:30080 | head -5
-```
-
-```
-<!DOCTYPE html>
-<html>
-<head>
-<title>Welcome to nginx!</title>
-<style>
-```
+Даты обновляются каждые 5 секунд — обмен данными работает.
 
 ---
 
-## Задание 2. Настройка Ingress
+## Задание 2. PV, PVC
 
-### Установка Ingress-контроллера
+### Манифест
 
-Для Kind Ingress-контроллер ставится манифестом:
+- [PV + PVC + Deployment](manifests/pv-pvc.yaml)
 
-```bash
-kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/main/deploy/static/provider/kind/deploy.yaml
-kubectl get pods -n ingress-nginx
-```
+### Описание
 
-```
-NAME                                        READY   STATUS    RESTARTS   AGE
-ingress-nginx-controller-596f5b6bcf-pnrcl   1/1     Running   0          46s
-```
+- **PV** `local-pv` — 1Gi, `hostPath: /tmp/k8s-data`, `persistentVolumeReclaimPolicy: Retain`
+- **PVC** `local-pvc` — 500Mi, `volumeName: local-pv`, `storageClassName: ""` (пустой, чтобы не использовался StorageClass по умолчанию `standard`)
+- **Deployment** `data-exchange-pvc` — busybox пишет в `/data/message.txt`, multitool читает через `tail -f`
 
-### Манифесты
+> ⚠️ **Важно:** `storageClassName: ""` в PVC обязателен. Без него Kubernetes назначает PVC StorageClass по умолчанию (`standard`), и он не может связаться с PV, у которого `storageClassName` пустой. Изначально PVC висел в `Pending` — после добавления `storageClassName: ""` стал `Bound`.
 
-- [Deployment frontend](manifests/deployment-frontend.yaml)
-- [Deployment backend](manifests/deployment-backend.yaml)
-- [Service frontend](manifests/service-frontend.yaml)
-- [Service backend](manifests/service-backend.yaml)
-- [Ingress](manifests/ingress.yaml)
-
-### Применение
+### Шаг 2: Применение и проверка
 
 ```bash
-kubectl apply -f manifests/deployment-frontend.yaml
-kubectl apply -f manifests/deployment-backend.yaml
-kubectl apply -f manifests/service-frontend.yaml
-kubectl apply -f manifests/service-backend.yaml
-kubectl apply -f manifests/ingress.yaml
-sleep 15
-kubectl get pods
-kubectl get svc
-kubectl get ingress
+kubectl apply -f manifests/pv-pvc.yaml
+kubectl get pv,pvc
 ```
 
 ```
-NAME                                   READY   STATUS    RESTARTS   AGE
-backend-7497cb695b-978t9               1/1     Running   0          16s
-frontend-84fb8fc6f5-dfwx8              1/1     Running   0          16s
-multi-container-app-59576bd598-lp9g6   2/2     Running   0          6m32s
-multi-container-app-59576bd598-sqzgb   2/2     Running   0          6m32s
-multi-container-app-59576bd598-zh7bt   2/2     Running   0          6m32s
+NAME                        CAPACITY   ACCESS MODES   RECLAIM POLICY   STATUS   CLAIM               STORAGECLASS
+persistentvolume/local-pv   1Gi        RWO            Retain           Bound    default/local-pvc
 
-NAME                  TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)             AGE
-backend-svc           ClusterIP   10.96.62.224    <none>        80/TCP              16s
-frontend-svc          ClusterIP   10.96.117.157   <none>        80/TCP              16s
-kubernetes            ClusterIP   10.96.0.1       <none>        443/TCP             3d18h
-multi-container-svc   ClusterIP   10.96.55.198    <none>        9001/TCP,9002/TCP   6m32s
-nginx-nodeport        NodePort    10.96.224.127   <none>        80:30080/TCP        6m32s
-
-NAME              CLASS   HOSTS   ADDRESS     PORTS   AGE
-example-ingress   nginx   *       localhost   80      16s
+NAME                              STATUS   VOLUME     CAPACITY   ACCESS MODES   STORAGECLASS
+persistentvolumeclaim/local-pvc   Bound    local-pv   1Gi        RWO
 ```
 
-### Проверка Ingress
+`kubectl get pods -l app=data-exchange-pvc` — под `2/2 Running`.
 
-В Kind Ingress-контроллер слушает порт 80 внутри ноды. Проверяем изнутри ноды:
-
-**Frontend по пути `/`:**
+### Шаг 3: Чтение данных из multitool
 
 ```bash
-docker exec -it homework-control-plane curl -s -H "Host: localhost" http://localhost/ | head -10
+kubectl logs -l app=data-exchange-pvc -c multitool
 ```
 
 ```
-<!DOCTYPE html>
-<html>
-<head>
-<title>Welcome to nginx!</title>
-<style>
-html { color-scheme: light dark; }
-body { width: 35em; margin: 0 auto;
-font-family: Tahoma, Verdana, Arial, sans-serif; }
-</style>
-</head>
+Fri Dec 18 07:10:07 UTC 2026
+Fri Dec 18 07:10:12 UTC 2026
+Fri Dec 18 07:10:17 UTC 2026
+...
 ```
 
-**Backend по пути `/api`:**
+**Файл на локальном диске ноды:**
 
 ```bash
-docker exec -it homework-control-plane curl -s -H "Host: localhost" http://localhost/api | head -10
+docker exec -it homework-control-plane cat /tmp/k8s-data/message.txt
 ```
 
 ```
-WBITT Network MultiTool (with NGINX) - backend-7497cb695b-978t9 - 10.244.0.17 - HTTP: 8080 , HTTPS: 443 . (Formerly praqma/network-multitool)
+Fri Dec 18 07:10:02 UTC 2026
+Fri Dec 18 07:10:07 UTC 2026
+...
 ```
 
-Маршрутизация работает:
-- `/` → Service `frontend-svc` → Pod `frontend` (nginx)
-- `/api` → Service `backend-svc` → Pod `backend` (multitool)
+### Шаг 4: Удаление Deployment и PVC — что с PV
+
+```bash
+kubectl delete deployment data-exchange-pvc
+kubectl delete pvc local-pvc
+kubectl get pv
+```
+
+```
+NAME       CAPACITY   ACCESS MODES   RECLAIM POLICY   STATUS     CLAIM               STORAGECLASS
+local-pv   1Gi        RWO            Retain           Released   default/local-pvc
+```
+
+PVC удалён, а PV **остался** в статусе **`Released`**.
+
+```bash
+kubectl describe pv local-pv
+```
+
+```
+Name:            local-pv
+StorageClass:
+Status:          Released
+Claim:           default/local-pvc
+Reclaim Policy:  Retain
+Access Modes:    RWO
+VolumeMode:      Filesystem
+Capacity:        1Gi
+Source:
+    Type:          HostPath (bare host directory volume)
+    Path:          /tmp/k8s-data
+```
+
+### Пояснение: почему PV остался после удаления PVC
+
+У PV стоит `persistentVolumeReclaimPolicy: Retain`. При `Retain` после освобождения PVC PV **не удаляется и не очищается** — он переходит в статус `Released`. Данные остаются на диске. Это защита от случайной потери данных: администратор должен вручную решить, что делать с PV (удалить или переиспользовать).
+
+### Шаг 5: Файл на ноде после удаления PVC
+
+```bash
+docker exec -it homework-control-plane cat /tmp/k8s-data/message.txt
+```
+
+Файл **на месте**, данные те же — `hostPath` не очищается при удалении PVC.
+
+### Шаг 6: Удаление PV — что с файлом
+
+```bash
+kubectl delete pv local-pv
+kubectl get pv
+```
+
+```
+No resources found
+```
+
+PV удалён, но файл на ноде **остался**:
+
+```bash
+docker exec -it homework-control-plane cat /tmp/k8s-data/message.txt
+```
+
+Файл на месте, данные те же.
+
+```bash
+docker exec -it homework-control-plane ls -la /tmp/k8s-data/
+```
+
+```
+-rw-r--r-- 1 root root 667 Dec 18 07:11 message.txt
+```
+
+### Пояснение: почему файл остался после удаления PV
+
+PV типа `hostPath` — это просто ссылка на директорию на ноде (`/tmp/k8s-data`). Kubernetes **не управляет** содержимым `hostPath`: при удалении PV он не удаляет файлы в этой директории. Данные остаются на диске ноды. Это особенность `hostPath` — в отличие, например, от облачных дисков, которые могут удаляться вместе с PV.
+
+---
+
+## Задание 3. StorageClass
+
+### Манифест
+
+- [StorageClass + PV + PVC + Deployment](manifests/sc.yaml)
+
+### Описание
+
+- **StorageClass** `local-storage` — `provisioner: kubernetes.io/no-provisioner`, `volumeBindingMode: WaitForFirstConsumer`
+- **PV** `sc-local-pv` — 1Gi, `hostPath: /tmp/k8s-data-sc`, `storageClassName: local-storage`
+- **PVC** `sc-local-pvc` — 500Mi, `storageClassName: local-storage`
+- **Deployment** `data-exchange-sc` — busybox пишет в `/data/message.txt`, multitool читает через `tail -f`
+
+> ⚠️ **Важно:** в шаблоне задания PV не было, но `provisioner: kubernetes.io/no-provisioner` означает, что **автоматического создания PV не будет** — PVC будет ждать, пока кто-то создаст PV вручную с тем же `storageClassName`. Поэтому в манифест добавлен PV `sc-local-pv` со `storageClassName: local-storage` — иначе PVC завис бы в `Pending` навсегда.
+
+### Применение и проверка
+
+```bash
+kubectl apply -f manifests/sc.yaml
+kubectl get sc,pv,pvc
+```
+
+```
+NAME                 PROVISIONER                    RECLAIMPOLICY   VOLUMEBINDINGMODE      AGE
+local-storage        kubernetes.io/no-provisioner   Delete          WaitForFirstConsumer   15s
+standard (default)   rancher.io/local-path          Delete          WaitForFirstConsumer   3d18h
+
+NAME                           CAPACITY   ACCESS MODES   RECLAIM POLICY   STATUS   CLAIM                  STORAGECLASS
+persistentvolume/sc-local-pv   1Gi        RWO            Retain           Bound    default/sc-local-pvc   local-storage
+
+NAME                                 STATUS   VOLUME        CAPACITY   ACCESS MODES   STORAGECLASS
+persistentvolumeclaim/sc-local-pvc   Bound    sc-local-pv   1Gi        RWO            local-storage
+```
+
+`kubectl get pods -l app=data-exchange-sc` — под `2/2 Running`.
+
+### Чтение данных из multitool
+
+```bash
+kubectl logs -l app=data-exchange-sc -c multitool
+```
+
+```
+Fri Dec 18 07:18:18 UTC 2026
+Fri Dec 18 07:18:23 UTC 2026
+Fri Dec 18 07:18:28 UTC 2026
+...
+```
+
+**Файл на ноде:**
+
+```bash
+docker exec -it homework-control-plane cat /tmp/k8s-data-sc/message.txt
+```
+
+Файл пишется в директорию `/tmp/k8s-data-sc`, указанную в PV.
 
 ---
 
 ## Финальное состояние кластера
 
 ```bash
+kubectl get pv,pvc,sc
 kubectl get pods
-kubectl get svc
-kubectl get ingress
 ```
 
-Все поды в статусе `Running`, оба задания выполнены.
+Все три задания выполнены: emptyDir для обмена между контейнерами, PV/PVC с hostPath и пояснениями про Retain/Released, StorageClass + PVC.
